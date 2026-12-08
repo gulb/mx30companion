@@ -47,6 +47,22 @@ async function processUserSchedules(client, now) {
     resolveUserLocalTime(now, client.store.state);
 
   const schedules = client.getSchedules();
+  const lastSyncMs = client.store.state.lastCloudSync
+    ? new Date(client.store.state.lastCloudSync).getTime()
+    : 0;
+  const dueNow = schedules.some(
+    (s) => s.enabled && (s.time === currentTime || (s.type === "charge" && s.endTime === currentTime))
+  );
+
+  // Passive cloud-cache sync (never wakes car / zero 12V drain)
+  if (client.isLiveConfigured()) {
+    const staleForDue = dueNow && now.getTime() - lastSyncMs > 5 * 60 * 1000;
+    const periodicDue = now.getTime() - lastSyncMs >= 30 * 60 * 1000;
+    if (staleForDue || periodicDue) {
+      await client.refreshFromCloud(false).catch(() => {});
+    }
+  }
+
   let schedulesUpdated = false;
 
   for (const sched of schedules) {
@@ -57,10 +73,12 @@ async function processUserSchedules(client, now) {
     // Optional Charge Stop Time (off-peak window end)
     if (isCharge && sched.endTime && sched.endTime === currentTime && sched.lastStopTriggeredDate !== todayKey) {
       if (matchesScheduleLocation(client, sched)) {
-        try {
-          await client.setCharging(false, "schedule");
-        } catch (err) {
-          client.recordHistory(`Charge stop "${sched.name}" failed: ${err.message}`, "error");
+        if (client.store.state.battery.charging) {
+          try {
+            await client.setCharging(false, "schedule");
+          } catch (err) {
+            client.recordHistory(`Charge stop "${sched.name}" failed: ${err.message}`, "error");
+          }
         }
         sched.lastStopTriggeredDate = todayKey;
         if (sched.repeatWeekly === false) {

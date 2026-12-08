@@ -1348,10 +1348,18 @@
       document.getElementById("tripList").innerHTML = trips.length === 0
         ? `<div class="muted" style="font-size:0.82rem;">${isHu ? "Még nincs rögzített valódi út." : "No real trips recorded yet."}</div>`
         : trips.slice(0, 12)
-          .map((t) => `<div class="list-item">
-            <div><strong>${t.fromPlace} → ${t.toPlace}</strong><div class="muted" style="font-size:0.75rem;">${new Date(t.endTime || t.startTime).toLocaleString()}</div></div>
-            <div style="text-align:right;"><strong>${t.distanceKm} km</strong><div class="muted" style="font-size:0.75rem;">${t.kwhUsed} kWh (${t.efficiencyKwhPer100Km})</div></div>
-          </div>`).join("");
+          .map((t) => {
+            const route = t.fromPlace && t.fromPlace === t.toPlace
+              ? `${t.fromPlace} (${isHu ? "oda-vissza" : "round trip"})`
+              : `${t.fromPlace} → ${t.toPlace}`;
+            const subRight = t.isSummary || t.kwhUsed == null || Number(t.kwhUsed) <= 0
+              ? (isHu ? "Több út összesítve" : "Multi-trip total")
+              : `${t.kwhUsed} kWh (${t.efficiencyKwhPer100Km})`;
+            return `<div class="list-item">
+            <div><strong>${route}</strong><div class="muted" style="font-size:0.75rem;">${new Date(t.endTime || t.startTime).toLocaleString()}</div></div>
+            <div style="text-align:right;"><strong>${t.distanceKm} km</strong><div class="muted" style="font-size:0.75rem;">${subRight}</div></div>
+          </div>`;
+          }).join("");
 
       const charges = state.charges || [];
       document.getElementById("chargeList").innerHTML = charges.length === 0
@@ -1385,8 +1393,11 @@
       document.getElementById("androidUrlHint").textContent = window.location.origin;
 
       // Timeline
-      document.getElementById("historyList").innerHTML = (state.history || []).slice(0, 15)
-        .map((h) => `<div class="list-item"><span>${h.event}${h.deviceName ? ` <span class="badge" style="margin-left:6px; font-size:0.68rem;">${h.deviceName}</span>` : ""}</span><span class="muted" style="font-size:0.76rem;">${new Date(h.timestamp).toLocaleTimeString()} (${h.source})</span></div>`)
+      const visibleHistory = (state.history || []).filter(
+        (h) => !/^Synced telemetry from Mazda Connected Services$/i.test(String(h.event || ""))
+      );
+      document.getElementById("historyList").innerHTML = visibleHistory.slice(0, 15)
+        .map((h) => `<div class="list-item"><span>${h.event}${h.deviceName ? ` <span class="badge" style="margin-left:6px; font-size:0.68rem;">${h.deviceName}</span>` : ""}</span><span class="muted" style="font-size:0.76rem;">${new Date(h.timestamp).toLocaleString()} (${h.source})</span></div>`)
         .join("");
     }
 

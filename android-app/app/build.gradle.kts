@@ -21,8 +21,8 @@ android {
         applicationId = "com.mazda.mx30companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.1.1"
 
         val defaultServerUrl = keystoreProps.getProperty("defaultServerUrl", "https://your-domain.example")
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")

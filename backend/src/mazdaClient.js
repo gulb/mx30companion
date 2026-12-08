@@ -317,7 +317,8 @@ class MazdaCompanionClient {
       socPercent: this.store.state.battery.socPercent,
       odometerKm: this.store.state.odometerKm,
       place: this.store.state.currentPlace,
-      timestamp: new Date().toISOString()
+      pluggedIn: Boolean(this.store.state.battery.pluggedIn),
+      timestamp: this.store.state.lastCloudSync || this.store.state.lastUpdated || new Date().toISOString()
     };
   }
 
@@ -801,9 +802,12 @@ class MazdaCompanionClient {
   }
 
   shouldAutoPollCloud() {
-    // Automatic periodic polling is disabled to protect the MX-30 12V battery.
-    // Cloud sync runs only when the user opens the app/web view or clicks Sync.
-    return false;
+    // Passive cloud-cache reads (get_vehicle_status / get_ev_vehicle_status) only fetch
+    // already-cached Mazda Connected Services state and never wake the car or drain 12V.
+    if (!this.isLiveConfigured()) return false;
+    const pollMinutes = Math.max(10, Math.min(120, Number(this.store.config.pollIntervalMinutes) || 20));
+    const lastSync = this.store.state.lastCloudSync ? new Date(this.store.state.lastCloudSync).getTime() : 0;
+    return !lastSync || Date.now() - lastSync >= pollMinutes * 60 * 1000;
   }
 
   async refreshFromCloud(forceRefresh = false) {
@@ -989,7 +993,9 @@ class MazdaCompanionClient {
         if (wasLiveSynced) {
           detectTripOrCharge(prevSnapshot, state);
         }
-        this.recordHistory("Synced telemetry from Mazda Connected Services", "cloud");
+        if (forceRefresh) {
+          this.recordHistory("Synced telemetry from Mazda Connected Services", "cloud");
+        }
         await this.finalizeState({ refreshWeather: true });
         return state;
       } catch (err) {
@@ -1009,11 +1015,61 @@ class MazdaCompanionClient {
     const state = this.store.state;
     const isDemoSeedId = (id) => /^(trip|chg|charge)-demo-/i.test(String(id || ""));
     const isBogusInitialJumpTrip = (t) => Number(t.distanceKm) > 1000;
+    const renameLegacyPlace = (val) => {
+      if (val === "Parked away") return "Away";
+      if (val === "Parkoló / Úton") return "Külső hely";
+      return val;
+    };
+
     const origTrips = state.trips?.length || 0;
     const origCharges = state.charges?.length || 0;
+    let changed = false;
+
     state.trips = (state.trips || []).filter((t) => !isDemoSeedId(t.id) && !isBogusInitialJumpTrip(t));
     state.charges = (state.charges || []).filter((c) => !isDemoSeedId(c.id));
     if (state.trips.length !== origTrips || state.charges.length !== origCharges) {
+      changed = true;
+    }
+
+    const cleanCurrent = renameLegacyPlace(state.currentPlace);
+    if (cleanCurrent !== state.currentPlace) {
+      state.currentPlace = cleanCurrent;
+      changed = true;
+    }
+
+    for (const t of state.trips) {
+      const nf = renameLegacyPlace(t.fromPlace);
+      const nt = renameLegacyPlace(t.toPlace);
+      if (nf !== t.fromPlace || nt !== t.toPlace) {
+        t.fromPlace = nf;
+        t.toPlace = nt;
+        changed = true;
+      }
+      const dist = Number(t.distanceKm) || 0;
+      const kwh = Number(t.kwhUsed) || 0;
+      const eff = Number(t.efficiencyKwhPer100Km) || 0;
+      const badSummary =
+        dist > 200 ||
+        (dist >= 10 && kwh <= 0) ||
+        (dist >= 25 && eff > 0 && eff < 6.0);
+      if (badSummary && (!t.isSummary || t.kwhUsed !== null)) {
+        t.isSummary = true;
+        t.kwhUsed = null;
+        t.efficiencyKwhPer100Km = null;
+        t.socUsedPercent = null;
+        changed = true;
+      }
+    }
+
+    for (const c of state.charges) {
+      const np = renameLegacyPlace(c.place);
+      if (np !== c.place) {
+        c.place = np;
+        changed = true;
+      }
+    }
+
+    if (changed) {
       state.stats = computeStatistics(state.trips, state.charges);
       this.persistStore();
     }
@@ -1120,7 +1176,7 @@ class MazdaCompanionClient {
     return this.getStatus({ forceRefresh: false });
   }
 
-  async setHvacSettings({ targetTempC, frontDefroster, rearDefroster }, source = "user", deviceName = "") {
+  async setHvacSettings({ targetTempC, frontDefroster, rearDefroster, skipHistory = false }, source = "user", deviceName = "") {
     const hvac = this.store.state.hvac;
     if (typeof targetTempC === "number" && !Number.isNaN(targetTempC)) {
       hvac.targetTempC = Math.max(15, Math.min(29, Number(targetTempC.toFixed(1))));
@@ -1140,11 +1196,21 @@ class MazdaCompanionClient {
     );
 
     this.store.state.lastUpdated = new Date().toISOString();
-    this.recordHistory(
-      `HVAC target set to ${hvac.targetTempC}°C (frontDefrost=${hvac.frontDefroster}, rearDefrost=${hvac.rearDefroster})`,
-      source,
-      deviceName
-    );
+    if (!skipHistory) {
+      const defrostLabel =
+        hvac.frontDefroster && hvac.rearDefroster
+          ? " (Front & rear defrost)"
+          : hvac.frontDefroster
+            ? " (Front defrost)"
+            : hvac.rearDefroster
+              ? " (Rear defrost)"
+              : "";
+      this.recordHistory(
+        `Climate target ${hvac.targetTempC}°C${defrostLabel}`,
+        source,
+        deviceName
+      );
+    }
     await this.finalizeState({ refreshWeather: false });
     return this.getStatus();
   }
@@ -1155,7 +1221,7 @@ class MazdaCompanionClient {
       options.frontDefroster !== undefined ||
       options.rearDefroster !== undefined
     ) {
-      await this.setHvacSettings(options, source, deviceName);
+      await this.setHvacSettings({ ...options, skipHistory: true }, source, deviceName);
     }
 
     await this.dispatchRemoteCommand(

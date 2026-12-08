@@ -148,7 +148,7 @@ function resolvePlaceName(lat, lon, places = [], lang = "hu") {
       return place.name;
     }
   }
-  return lang === "hu" ? "Parkoló / Úton" : "Parked away";
+  return lang === "hu" ? "Külső hely" : "Away";
 }
 
 function weatherCodeLabel(code, lang = "hu") {
@@ -407,14 +407,23 @@ function detectTripOrCharge(prevSnapshot, state) {
   const capacity = state.battery.capacityKwh || 30.0;
   const socDelta = state.battery.socPercent - prevSnapshot.socPercent;
   const odoDelta = state.odometerKm - prevSnapshot.odometerKm;
+  const gapHours = prevSnapshot.timestamp
+    ? Math.max(0, (Date.now() - new Date(prevSnapshot.timestamp).getTime()) / 3_600_000)
+    : 0;
+  const locationPaused = Boolean(state.privacy?.pauseLocation);
+  const privateLabel = state.lang === "hu" ? "Privát" : "Private";
 
   // Trip detection: odometer moved >= 1 km
   if (odoDelta >= 1) {
-    const locationPaused = Boolean(state.privacy?.pauseLocation);
-    const privateLabel = state.lang === "hu" ? "Privát" : "Private";
     const socUsed = Math.max(0, prevSnapshot.socPercent - state.battery.socPercent);
     const kwhUsed = Number(((socUsed / 100) * capacity).toFixed(2));
     const eff = odoDelta > 0 ? Number(((kwhUsed / odoDelta) * 100).toFixed(1)) : 0;
+    const isSummary =
+      odoDelta > 200 ||
+      (gapHours > 24 && odoDelta >= 30) ||
+      (odoDelta >= 10 && socUsed === 0) ||
+      (odoDelta >= 25 && eff < 6.0);
+
     state.trips.unshift({
       id: `trip-${Date.now()}`,
       startTime: prevSnapshot.timestamp,
@@ -422,23 +431,28 @@ function detectTripOrCharge(prevSnapshot, state) {
       fromPlace: locationPaused ? privateLabel : (prevSnapshot.place || state.currentPlace),
       toPlace: locationPaused ? privateLabel : state.currentPlace,
       distanceKm: odoDelta,
-      socUsedPercent: socUsed,
-      kwhUsed,
-      efficiencyKwhPer100Km: eff
+      socUsedPercent: isSummary ? null : socUsed,
+      kwhUsed: isSummary ? null : kwhUsed,
+      efficiencyKwhPer100Km: isSummary ? null : eff,
+      isSummary
     });
     state.trips = state.trips.slice(0, 100);
   }
 
-  // Charge logging: ignore small driving regen spikes unless plugged in
-  if (state.battery.pluggedIn && socDelta >= 1) {
-    const locationPaused = Boolean(state.privacy?.pauseLocation);
-    const privateLabel = state.lang === "hu" ? "Privát" : "Private";
+  // Charge logging: capture plugged-in sessions plus overnight charges unplugged before next sync
+  const isChargeGain =
+    (state.battery.pluggedIn && socDelta >= 1) ||
+    (!state.battery.pluggedIn && socDelta >= 5 && odoDelta <= 2);
+
+  if (isChargeGain) {
     const kwhAdded = Number(((socDelta / 100) * capacity).toFixed(2));
+    const chargePlace = locationPaused ? privateLabel : state.currentPlace;
     const latest = state.charges[0];
     const recentSameSession =
       latest &&
-      Date.now() - new Date(latest.endTime || latest.timestamp).getTime() < 2 * 60 * 60 * 1000 &&
-      latest.endSoc <= state.battery.socPercent;
+      Date.now() - new Date(latest.endTime || latest.timestamp).getTime() < 4 * 60 * 60 * 1000 &&
+      latest.endSoc <= state.battery.socPercent &&
+      (!latest.place || latest.place === chargePlace);
 
     if (recentSameSession) {
       latest.endTime = new Date().toISOString();
@@ -450,7 +464,7 @@ function detectTripOrCharge(prevSnapshot, state) {
         id: `chg-${Date.now()}`,
         timestamp: new Date().toISOString(),
         endTime: new Date().toISOString(),
-        place: locationPaused ? privateLabel : state.currentPlace,
+        place: chargePlace,
         startSoc: prevSnapshot.socPercent,
         endSoc: state.battery.socPercent,
         kwhAdded,
@@ -469,13 +483,18 @@ function computeStatistics(trips = [], charges = []) {
 
   const summarize = (cutoff) => {
     const tList = trips.filter((t) => new Date(t.endTime || t.startTime).getTime() >= cutoff);
-    const cList = charges.filter((c) => new Date(c.timestamp).getTime() >= cutoff);
+    const cList = charges.filter((c) => new Date(c.endTime || c.timestamp).getTime() >= cutoff);
     const distanceKm = tList.reduce((acc, t) => acc + (Number(t.distanceKm) || 0), 0);
     const kwhUsed = Number(tList.reduce((acc, t) => acc + (Number(t.kwhUsed) || 0), 0).toFixed(1));
     const kwhCharged = Number(
       cList.reduce((acc, c) => acc + (Number(c.kwhAdded) || 0), 0).toFixed(1)
     );
-    const avgEfficiency = distanceKm > 0 ? Number(((kwhUsed / distanceKm) * 100).toFixed(1)) : 0;
+    const measuredTrips = tList.filter(
+      (t) => !t.isSummary && Number(t.kwhUsed) > 0 && Number(t.distanceKm) > 0
+    );
+    const measuredDist = measuredTrips.reduce((acc, t) => acc + (Number(t.distanceKm) || 0), 0);
+    const measuredKwh = measuredTrips.reduce((acc, t) => acc + (Number(t.kwhUsed) || 0), 0);
+    const avgEfficiency = measuredDist > 0 ? Number(((measuredKwh / measuredDist) * 100).toFixed(1)) : 0;
     return {
       distanceKm,
       kwhUsed,
@@ -491,7 +510,7 @@ function computeStatistics(trips = [], charges = []) {
     const d = new Date(now - i * 24 * 60 * 60 * 1000);
     const key = d.toISOString().slice(0, 10);
     const dayTrips = trips.filter((t) => String(t.endTime || t.startTime).startsWith(key));
-    const dayCharges = charges.filter((c) => String(c.timestamp).startsWith(key));
+    const dayCharges = charges.filter((c) => String(c.endTime || c.timestamp).startsWith(key));
     dailySeries.push({
       date: key.slice(5),
       distanceKm: dayTrips.reduce((acc, t) => acc + (Number(t.distanceKm) || 0), 0),

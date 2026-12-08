@@ -32,6 +32,10 @@ import com.mazda.mx30companion.R
 import com.mazda.mx30companion.data.DeviceSessionItem
 import com.mazda.mx30companion.data.ScheduleItem
 import com.mazda.mx30companion.data.VehicleStatus
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 // Apple iOS Light Bento Palette (Layout Plan 2)
@@ -714,16 +718,22 @@ fun DashboardScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val wkEff = if (status.weeklyStats.avgEfficiency > 0.0) {
+                            " • ${status.weeklyStats.avgEfficiency} kWh/100"
+                        } else ""
+                        val moEff = if (status.monthlyStats.avgEfficiency > 0.0) {
+                            " • ${status.monthlyStats.avgEfficiency} kWh/100"
+                        } else ""
                         StatMiniTile(
-                            title = if (isHu) "Heti (7n)" else "Weekly (7d)",
+                            title = if (isHu) "Heti (7 nap)" else "Weekly (7d)",
                             value = "${status.weeklyStats.distanceKm} km",
-                            sub = "${status.weeklyStats.kwhCharged} kWh",
+                            sub = (if (isHu) "⚡ ${status.weeklyStats.kwhCharged} kWh töltve" else "⚡ ${status.weeklyStats.kwhCharged} kWh charged") + wkEff,
                             modifier = Modifier.weight(1f)
                         )
                         StatMiniTile(
-                            title = if (isHu) "Havi (30n)" else "Monthly (30d)",
+                            title = if (isHu) "Havi (30 nap)" else "Monthly (30d)",
                             value = "${status.monthlyStats.distanceKm} km",
-                            sub = "${status.monthlyStats.kwhCharged} kWh",
+                            sub = (if (isHu) "⚡ ${status.monthlyStats.kwhCharged} kWh töltve" else "⚡ ${status.monthlyStats.kwhCharged} kWh charged") + moEff,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -744,12 +754,37 @@ fun DashboardScreen(
                         )
                     } else {
                         status.trips.take(4).forEach { trip ->
+                            val route = if (trip.fromPlace.isNotBlank() && trip.fromPlace == trip.toPlace) {
+                                "${trip.fromPlace} (${if (isHu) "oda-vissza" else "round trip"})"
+                            } else {
+                                "${trip.fromPlace} → ${trip.toPlace}"
+                            }
+                            val datePrefix = formatShortDate(trip.endTime, isHu)
+                            val tripSummary = trip.isSummary || (trip.distanceKm >= 10 && trip.kwhUsed <= 0.0)
+                            val rightText = if (tripSummary) {
+                                "${trip.distanceKm} km • ${if (isHu) "több út" else "multi-trip"}"
+                            } else {
+                                "${trip.distanceKm} km • ${trip.kwhUsed} kWh"
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("${trip.fromPlace} → ${trip.toPlace}", fontSize = 12.sp, color = Slate900)
-                                Text("${trip.distanceKm} km • ${trip.kwhUsed} kWh", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Slate700)
+                                Text(
+                                    text = if (datePrefix.isNotBlank()) "$datePrefix · $route" else route,
+                                    fontSize = 12.sp,
+                                    color = Slate900,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Text(
+                                    text = rightText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Slate700
+                                )
                             }
                         }
                     }
@@ -770,17 +805,35 @@ fun DashboardScreen(
                         )
                     } else {
                         status.charges.take(4).forEach { chg ->
+                            val datePrefix = formatShortDate(chg.timestamp, isHu)
+                            val label = "${chg.place} (${chg.startSoc}%→${chg.endSoc}%)"
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("${chg.place} (${chg.startSoc}%→${chg.endSoc}%)", fontSize = 12.sp, color = Slate900)
-                                Text("+${chg.kwhAdded} kWh", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = IosEmeraldText)
+                                Text(
+                                    text = if (datePrefix.isNotBlank()) "$datePrefix · $label" else label,
+                                    fontSize = 12.sp,
+                                    color = Slate900,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Text(
+                                    text = "+${chg.kwhAdded} kWh",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = IosEmeraldText
+                                )
                             }
                         }
                     }
 
-                    if (status.history.isNotEmpty()) {
+                    val visibleHistory = status.history.filterNot {
+                        it.event.equals("Synced telemetry from Mazda Connected Services", ignoreCase = true)
+                    }
+                    if (visibleHistory.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = if (isHu) "Legutóbbi események" else "Recent Activity",
@@ -789,12 +842,8 @@ fun DashboardScreen(
                             color = Slate700
                         )
                         Spacer(Modifier.height(4.dp))
-                        status.history.take(5).forEach { item ->
-                            val tsShort = if (item.timestamp.length >= 16) {
-                                item.timestamp.substring(5, 16).replace("T", " ")
-                            } else {
-                                item.timestamp
-                            }
+                        visibleHistory.take(5).forEach { item ->
+                            val tsShort = formatShortDateTime(item.timestamp)
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1112,8 +1161,26 @@ private fun StatMiniTile(title: String, value: String, sub: String, modifier: Mo
     ) {
         Text(title, fontSize = 11.sp, color = Slate500)
         Text(value, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = Slate900)
-        Text(sub, fontSize = 11.sp, color = Slate700)
+        Text(sub, fontSize = 11.sp, color = Slate700, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
+}
+
+private fun formatShortDate(iso: String, isHu: Boolean): String = try {
+    val fmt = DateTimeFormatter.ofPattern(
+        if (isHu) "MMM d." else "MMM d",
+        if (isHu) Locale("hu") else Locale.ENGLISH
+    ).withZone(ZoneId.systemDefault())
+    fmt.format(Instant.parse(iso))
+} catch (_: Exception) {
+    ""
+}
+
+private fun formatShortDateTime(iso: String): String = try {
+    DateTimeFormatter.ofPattern("MM-dd HH:mm")
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.parse(iso))
+} catch (_: Exception) {
+    if (iso.length >= 16) iso.substring(5, 16).replace("T", " ") else iso
 }
 
 @Composable

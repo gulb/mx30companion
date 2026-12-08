@@ -98,7 +98,8 @@ data class TripItem(
     val distanceKm: Int,
     val kwhUsed: Double,
     val efficiencyKwhPer100Km: Double,
-    val endTime: String
+    val endTime: String,
+    val isSummary: Boolean = false
 )
 
 data class ChargeItem(
@@ -260,9 +261,10 @@ data class VehicleStatus(
                             fromPlace = t.optString("fromPlace", ""),
                             toPlace = t.optString("toPlace", ""),
                             distanceKm = t.optInt("distanceKm", 0),
-                            kwhUsed = t.optDouble("kwhUsed", 0.0),
-                            efficiencyKwhPer100Km = t.optDouble("efficiencyKwhPer100Km", 0.0),
-                            endTime = t.optString("endTime", "")
+                            kwhUsed = if (t.isNull("kwhUsed")) 0.0 else t.optDouble("kwhUsed", 0.0),
+                            efficiencyKwhPer100Km = if (t.isNull("efficiencyKwhPer100Km")) 0.0 else t.optDouble("efficiencyKwhPer100Km", 0.0),
+                            endTime = t.optString("endTime", ""),
+                            isSummary = t.optBoolean("isSummary", false)
                         )
                     )
                 }
